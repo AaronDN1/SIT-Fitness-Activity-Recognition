@@ -1,0 +1,7 @@
+model,feature_set,accuracy,macro_f1
+KNN,Accelerometer only,0.6678,0.6648
+SVM,Accelerometer only,0.6495,0.658
+Majority baseline,Accelerometer only,0.1822,0.0514
+KNN,Accelerometer + gyro,0.7499,0.7468
+SVM,Accelerometer + gyro,0.7791,0.7846
+Majority baseline,Accelerometer + gyro,0.1822,0.0514
