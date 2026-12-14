@@ -11,11 +11,12 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+from sklearn.base import clone
 
 from config import DEFAULT_DATA_DIR, RESULTS_DIR
 from data_loader import load_dataset, summarize_loaded_data
 from features import build_feature_sets
-from models import evaluate_models, tune_on_train
+from models import compare_on_train, evaluate_model
 from visualize import comparison_bar_chart, plot_confusion_matrix, write_metrics_table
 
 
@@ -77,75 +78,92 @@ def run(data_dir: Path, example_index: int | None) -> None:
     label_ids = sorted(label_map.keys())
     target_names = [label_map[i] for i in label_ids]
 
-    all_results = []
-    best_combo = None
-    best_f1 = -1.0
-    best_models = None
-    best_X_test = None
-    best_feature_name = ""
-
-    for feature_name, X_tr, X_te in (
+    feature_sets = (
         ("Accelerometer only", X_tr_acc, X_te_acc),
         ("Accelerometer + gyro", X_tr_full, X_te_full),
-    ):
-        print(f"Tuning models ({feature_name}) with 5-fold GroupKFold by participant...")
-        models, tune_notes = tune_on_train(X_tr, y_tr, groups)
-        for mname, note in tune_notes.items():
-            if mname in ("KNN", "SVM"):
-                print(f"  {mname}: {note}")
+    )
+    validation_results = []
 
-        print(f"Evaluating on held-out test participants ({feature_name})...")
-        results = evaluate_models(
-            models, X_te, y_te, label_ids, target_names, feature_name
+    for feature_name, X_tr, _ in feature_sets:
+        print(
+            f"Comparing models ({feature_name}) with 5-fold GroupKFold "
+            "by participant..."
         )
-        all_results.extend(results)
-
+        results = compare_on_train(X_tr, y_tr, groups, feature_name)
+        validation_results.extend(results)
         for r in results:
             print(
                 f"  {r.name} [{r.feature_set}]: "
-                f"accuracy={r.accuracy:.4f}, macro F1={r.macro_f1:.4f}"
+                f"validation accuracy={r.accuracy:.4f}, "
+                f"validation macro F1={r.macro_f1:.4f}; {r.note}"
             )
-            if r.macro_f1 > best_f1:
-                best_f1 = r.macro_f1
-                best_combo = r
-                best_models = models
-                best_X_test = X_te
-                best_feature_name = feature_name
+
+    # Macro F1 is the selection metric. Accuracy is a deterministic tie-breaker.
+    best_validation = max(
+        validation_results,
+        key=lambda result: (result.macro_f1, result.accuracy),
+    )
+    selected_X_train, selected_X_test = next(
+        (candidate_X_train, candidate_X_test)
+        for feature_name, candidate_X_train, candidate_X_test in feature_sets
+        if feature_name == best_validation.feature_set
+    )
 
     print("\n" + "=" * 60)
-    print("Model comparison (accuracy & macro F1)")
+    print("Selection from training-participant cross-validation")
     print("=" * 60)
-    write_metrics_table(all_results, RESULTS_DIR / "metrics_summary.csv")
-    comparison_bar_chart(
-        all_results,
-        "accuracy",
-        "Test accuracy by model and feature set",
-        RESULTS_DIR / "accuracy_comparison.png",
+    print(f"  Model: {best_validation.name}")
+    print(f"  Features: {best_validation.feature_set}")
+    print(f"  Validation accuracy: {best_validation.accuracy:.4f}")
+    print(f"  Validation macro F1: {best_validation.macro_f1:.4f}")
+    print(f"  Configuration: {best_validation.note}")
+
+    write_metrics_table(
+        validation_results, RESULTS_DIR / "validation_metrics_summary.csv"
     )
     comparison_bar_chart(
-        all_results,
+        validation_results,
+        "accuracy",
+        "Grouped cross-validation accuracy by model and feature set",
+        RESULTS_DIR / "validation_accuracy_comparison.png",
+    )
+    comparison_bar_chart(
+        validation_results,
         "macro_f1",
-        "Test macro F1 by model and feature set",
-        RESULTS_DIR / "macro_f1_comparison.png",
+        "Grouped cross-validation macro F1 by model and feature set",
+        RESULTS_DIR / "validation_macro_f1_comparison.png",
     )
 
-    print("\nPer-activity reports (best macro F1 on test set)")
-    print(f"  Model: {best_combo.name}")
-    print(f"  Features: {best_feature_name}")
-    print(best_combo.report)
+    print("\nTraining the selected combination on all training participants...")
+    selected_estimator = clone(best_validation.estimator)
+    selected_estimator.fit(selected_X_train, y_tr)
+
+    print("Evaluating the selected combination on held-out test participants...")
+    test_result = evaluate_model(
+        best_validation.name,
+        selected_estimator,
+        selected_X_test,
+        y_te,
+        label_ids,
+        target_names,
+        best_validation.feature_set,
+    )
+    print(f"  Test accuracy: {test_result.accuracy:.4f}")
+    print(f"  Test macro F1: {test_result.macro_f1:.4f}")
+    print("\nPer-activity test report (selected on validation only)")
+    print(test_result.report)
+    write_metrics_table([test_result], RESULTS_DIR / "test_metrics_summary.csv")
 
     cm_path = RESULTS_DIR / "confusion_matrix_best.png"
     plot_confusion_matrix(
-        best_combo.confusion,
+        test_result.confusion,
         target_names,
-        f"Confusion matrix — {best_combo.name} ({best_feature_name})",
+        f"Test confusion matrix - {best_validation.name} ({best_validation.feature_set})",
         cm_path,
     )
 
-    for r in all_results:
-        safe = f"{r.name}_{r.feature_set}".replace(" ", "_").replace("+", "and")
-        report_path = RESULTS_DIR / f"report_{safe}.txt"
-        report_path.write_text(r.report, encoding="utf-8")
+    report_path = RESULTS_DIR / "test_report_selected.txt"
+    report_path.write_text(test_result.report, encoding="utf-8")
 
     if example_index is None:
         example_index = int(np.random.default_rng(42).integers(0, len(y_te)))
@@ -155,11 +173,10 @@ def run(data_dir: Path, example_index: int | None) -> None:
             f"--example-index must be between 0 and {len(y_te) - 1}, got {example_index}"
         )
 
-    best_est = best_models[best_combo.name]
     print(
         predict_window(
-            best_est,
-            best_X_test,
+            selected_estimator,
+            selected_X_test,
             example_index,
             y_te,
             test["subjects"],
@@ -168,9 +185,11 @@ def run(data_dir: Path, example_index: int | None) -> None:
     )
 
     print(f"\nFigures and tables saved to:\n  {RESULTS_DIR}")
-    print("  - metrics_summary.csv")
-    print("  - accuracy_comparison.png")
-    print("  - macro_f1_comparison.png")
+    print("  - validation_metrics_summary.csv")
+    print("  - validation_accuracy_comparison.png")
+    print("  - validation_macro_f1_comparison.png")
+    print("  - test_metrics_summary.csv")
+    print("  - test_report_selected.txt")
     print("  - confusion_matrix_best.png")
 
 

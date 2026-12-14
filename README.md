@@ -55,11 +55,11 @@ python main.py --data-dir "D:\path\to\UCI HAR Dataset"
 
 1. **Load and check** inertial signals (body acceleration and gyroscope), labels, and subject IDs; print activity and participant summaries.
 2. **Features** per window: mean, standard deviation, min, max for each axis, plus magnitude statistics — once with accelerometer only and once with accelerometer + gyroscope.
-3. **Train** models on the official 21 training subjects; tune KNN (`k`) and SVM (`C`, `gamma`) with 5-fold **GroupKFold** by participant.
-4. **Evaluate** on the 9 test subjects (no subject overlap with training).
-5. **Output** accuracy and macro F1 comparisons, per-class reports, a confusion matrix for the best model, and one example prediction.
+3. **Validate and select** the model, hyperparameters, and feature set with 5-fold **GroupKFold** on the official 21 training subjects. Macro F1 is the selection metric, with accuracy used only to break ties.
+4. **Train** the selected configuration on all training subjects, then evaluate it once on the 9 held-out test subjects (no subject overlap with training).
+5. **Output** cross-validation comparisons, final held-out test metrics, a per-class report, a confusion matrix, and one example prediction.
 
-Results are written to the `results/` folder (CSV, PNG plots, text classification reports).
+Results are written to the `results/` folder. Validation comparisons and final test metrics are stored separately so the test participants are never used to choose a model or feature set.
 
 ## Project files
 

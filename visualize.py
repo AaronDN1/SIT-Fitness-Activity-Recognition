@@ -4,16 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import matplotlib
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
 
-from models import ModelResult
+from models import ModelResult, ValidationResult
 
 
 def comparison_bar_chart(
-    results: list[ModelResult],
+    results: list[ModelResult | ValidationResult],
     metric: str,
     title: str,
     out_path: Path,
@@ -62,7 +65,9 @@ def plot_confusion_matrix(
     plt.close()
 
 
-def write_metrics_table(results: list[ModelResult], out_path: Path) -> None:
+def write_metrics_table(
+    results: list[ModelResult | ValidationResult], out_path: Path
+) -> None:
     df = pd.DataFrame(
         [
             {
